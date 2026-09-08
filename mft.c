@@ -1418,16 +1418,17 @@ static bool ntfs_may_write_mft_record(struct ntfs_volume *vol, const u64 mft_no,
 
 static const char *es = "  Leaving inconsistent metadata.  Unmount and run chkdsk.";
 
-#define FIRST_USER_MFT_RECORD	24
+#define FIRST_NORMAL_MFT_RECORD	24
 #define MFT_RECORD_RESERVE	4
 
 /*
- * Records 12-15 are marked in use by Windows and ntfs-3g but normally have no
- * name and no links.  Keep them as the last bootstrap option when a volume
+ * Records 12-15 are marked in use by Windows but normally have no name
+ * and no links. Keep them as the last bootstrap option when a volume
  * mounted without an in-memory tail reserve needs its first $MFT metadata
  * extent.
  */
-static bool mft_reserved_is_free(struct ntfs_volume *vol, struct ntfs_inode *mft_ni, s64 mft_no)
+static bool mft_reserved_is_free(struct ntfs_volume *vol,
+		struct ntfs_inode *mft_ni, s64 mft_no)
 {
 	struct attr_record *a;
 	struct mft_record *m;
@@ -1617,10 +1618,10 @@ static s64 mft_bitmap_alloc_free_rec(struct ntfs_volume *vol,
 			data_pos = vol->mft_data_pos;
 		else
 			data_pos = base_ni->mft_no + 1;
-		if (data_pos < FIRST_USER_MFT_RECORD)
-			data_pos = FIRST_USER_MFT_RECORD;
+		if (data_pos < FIRST_NORMAL_MFT_RECORD)
+			data_pos = FIRST_NORMAL_MFT_RECORD;
 		if (data_pos >= pass_end) {
-			data_pos = FIRST_USER_MFT_RECORD;
+			data_pos = FIRST_NORMAL_MFT_RECORD;
 			pass = 2;
 			/* This happens on a freshly formatted volume. */
 			if (data_pos >= pass_end)
@@ -1731,8 +1732,8 @@ static s64 mft_bitmap_alloc_free_rec(struct ntfs_volume *vol,
 			 * part of the zone which we omitted earlier.
 			 */
 			pass_end = pass_start;
-			data_pos = FIRST_USER_MFT_RECORD;
-			pass_start = FIRST_USER_MFT_RECORD;
+			data_pos = FIRST_NORMAL_MFT_RECORD;
+			pass_start = FIRST_NORMAL_MFT_RECORD;
 			ntfs_debug("pass %i, pass_start 0x%llx, pass_end 0x%llx.",
 					pass, pass_start, pass_end);
 			if (data_pos >= pass_end)
@@ -2922,8 +2923,11 @@ int ntfs_mft_record_alloc(struct ntfs_volume *vol, const int mode,
 		if ((u64)mft_data_vcn > (U64_MAX >> vol->cluster_size_bits))
 			return -EOVERFLOW;
 		vbo = (u64)mft_data_vcn << vol->cluster_size_bits;
-		/* The extent record itself must be reachable without this extent. */
-		max_mft_no = DIV_ROUND_UP_ULL(vbo, vol->mft_record_size);
+		/*
+		 * The whole extent record must be reachable without this
+		 * extent, including when an MFT record spans multiple clusters.
+		 */
+		max_mft_no = vbo >> vol->mft_record_size_bits;
 	}
 
 	if (base_ni)
@@ -3023,10 +3027,10 @@ search_free_rec:
 	old_data_initialized = mftbmp_ni->initialized_size;
 	read_unlock_irqrestore(&mftbmp_ni->size_lock, flags);
 	if (old_data_initialized << 3 > ll &&
-	    old_data_initialized << 3 > FIRST_USER_MFT_RECORD) {
+	    old_data_initialized << 3 > FIRST_NORMAL_MFT_RECORD) {
 		bit = ll;
-		if (bit < FIRST_USER_MFT_RECORD)
-			bit = FIRST_USER_MFT_RECORD;
+		if (bit < FIRST_NORMAL_MFT_RECORD)
+			bit = FIRST_NORMAL_MFT_RECORD;
 		if (unlikely(bit >= (1ll << 32)))
 			goto max_err_out;
 		ntfs_debug("Found free record (#2), bit 0x%llx.",
@@ -3169,6 +3173,7 @@ have_alloc_rec:
 			} else {
 				reserve_start = -1;
 				reserve_end = -1;
+				ll = (bit + 1) << vol->mft_record_size_bits;
 			}
 		}
 	} else if (ll > mft_ni->allocated_size) {
