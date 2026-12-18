@@ -1013,7 +1013,12 @@ static int ntfs_stream_update_time_common(struct inode *inode,
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 0, 0)
 		err = generic_update_time(base_vi, type, flags);
 #elif LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
-		err = generic_update_time(base_vi, flags);
+		/*
+		 * Before 7.0 it returns the S_* mask of what it updated, while
+		 * ->update_time() must return 0: file_modified() passes the
+		 * value on, and a write returned it as its byte count.
+		 */
+		generic_update_time(base_vi, flags);
 #else
 		err = generic_update_time(base_vi, time, flags);
 #endif
