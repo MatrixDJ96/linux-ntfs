@@ -82,6 +82,13 @@ void ntfs_stream_inode_refresh(struct inode *vi)
 	vi->i_generation = base_vi->i_generation;
 }
 
+/* Update the base inode's mtime and ctime; the caller holds its inode lock. */
+static void ntfs_stream_touch_base(struct inode *base_vi)
+{
+	inode_set_mtime_to_ts(base_vi, inode_set_ctime_current(base_vi));
+	mark_inode_dirty(base_vi);
+}
+
 /*
  * ntfs_stream_update_base_time() - Update base timestamps after a stream change
  * @base_ni: base inode containing the stream attribute
@@ -94,8 +101,7 @@ void ntfs_stream_update_base_time(struct ntfs_inode *base_ni)
 	struct inode *base_vi = VFS_I(base_ni);
 
 	inode_lock_nested(base_vi, I_MUTEX_PARENT);
-	inode_set_mtime_to_ts(base_vi, inode_set_ctime_current(base_vi));
-	mark_inode_dirty(base_vi);
+	ntfs_stream_touch_base(base_vi);
 	inode_unlock(base_vi);
 }
 
@@ -669,7 +675,9 @@ struct inode *ntfs_create_named_stream(struct user_namespace *idmap,
 			}
 		}
 		mutex_unlock(&base_ni->mrec_lock);
-		if (stream_created)
+		if (stream_created && base_vi == dir)
+			ntfs_stream_touch_base(base_vi);
+		else if (stream_created)
 			ntfs_stream_update_base_time(base_ni);
 		if (!IS_ERR(stream_vi))
 			iput(stream_vi);
@@ -679,7 +687,9 @@ struct inode *ntfs_create_named_stream(struct user_namespace *idmap,
 		return ERR_PTR(err);
 	}
 	mutex_unlock(&base_ni->mrec_lock);
-	if (stream_created)
+	if (stream_created && base_vi == dir)
+		ntfs_stream_touch_base(base_vi);
+	else if (stream_created)
 		ntfs_stream_update_base_time(base_ni);
 	iput(base_vi);
 	return stream_vi;
@@ -737,7 +747,7 @@ int ntfs_unlink_named_stream(struct inode *dir, struct dentry *dentry)
 	 * file write access. The shared helper enforces NTFS delete restrictions.
 	 */
 	err = ntfs_remove_named_stream(NTFS_I(base_vi), stream_name,
-			stream_len, dentry->d_inode);
+			stream_len, dentry->d_inode, base_vi == dir);
 
 out_iput:
 	iput(base_vi);
@@ -1154,6 +1164,9 @@ int ntfs_stream_put(struct inode *vi)
  * @uname: UTF-16LE stream name
  * @uname_len: length of @uname in UTF-16 code units
  * @expected_vi: expected cached stream inode, or NULL
+ * @base_locked: the caller holds the inode lock of @ni, as the VFS does for
+ *	the directory of an unlink when @ni is that directory (the root
+ *	directory, reached through its "." entry)
  *
  * Refuse removal while the stream is open. If @expected_vi is non-NULL, it
  * must be the inode currently associated with the named attribute.
@@ -1162,7 +1175,7 @@ int ntfs_stream_put(struct inode *vi)
  * errno.
  */
 int ntfs_remove_named_stream(struct ntfs_inode *ni, __le16 *uname,
-		u32 uname_len, struct inode *expected_vi)
+		u32 uname_len, struct inode *expected_vi, bool base_locked)
 {
 	struct inode *attr_vi;
 	struct ntfs_inode *attr_ni;
@@ -1214,7 +1227,9 @@ int ntfs_remove_named_stream(struct ntfs_inode *ni, __le16 *uname,
 	mutex_unlock(&ni->mrec_lock);
 
 	err = ntfs_stream_finish_remove(attr_vi);
-	if (!err)
+	if (!err && base_locked)
+		ntfs_stream_touch_base(VFS_I(ni));
+	else if (!err)
 		ntfs_stream_update_base_time(ni);
 	iput(attr_vi);
 	return err;
@@ -1522,7 +1537,8 @@ static long ntfs_ioctl_stream(struct file *filp, unsigned long arg,
 		err = mnt_want_write_file(filp);
 		if (err)
 			goto out_free;
-		err = ntfs_remove_named_stream(base_ni, sname, sname_len, NULL);
+		err = ntfs_remove_named_stream(base_ni, sname, sname_len, NULL,
+				false);
 		mnt_drop_write_file(filp);
 		goto out_free;
 	}
